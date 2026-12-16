@@ -210,6 +210,130 @@ class DerivedChildKeyHandler(BaseHandler):
     # Set to a positive float to collect a fee from the signing address UTXOs.
     ROTATION_FEE = 0.0
 
+    async def _post_pq_derived_child(self, body, pq_public_key):
+        import hashlib
+
+        from yadacoin.core import pqcrypto
+        from yadacoin.core.keyeventlog import KeyEventLog
+        from yadacoin.core.pqaddress import encode_pq_address
+        from yadacoin.core.pqkeychain import pq_kel_key
+        from yadacoin.core.pqv8 import build_pq_multi_rotation_txn
+
+        second_factor = str(body.get("second_factor", "") or "")
+        pq_signature = str(body.get("pq_signature", "") or "")
+        if not second_factor or not pq_signature:
+            self.set_status(400)
+            return self.render_as_json(
+                {
+                    "status": False,
+                    "message": "pq_public_key, second_factor and pq_signature are required",
+                }
+            )
+        try:
+            pq_bytes = bytes.fromhex(pq_public_key)
+        except (TypeError, ValueError):
+            self.set_status(400)
+            return self.render_as_json(
+                {"status": False, "message": "pq_public_key must be hex"}
+            )
+        pq_address = encode_pq_address(pq_bytes)
+        challenge = hashlib.sha256(pq_public_key.encode("utf-8")).digest()
+        if not pqcrypto.mldsa_verify(pq_signature, challenge, pq_bytes):
+            self.set_status(400)
+            return self.render_as_json(
+                {"status": False, "message": "invalid pq_signature"}
+            )
+
+        manager = self.config.kel_manager
+        k0 = getattr(manager, "_k0", None)
+        seed = getattr(manager, "_pq_seed", None)
+        sf = getattr(manager, "_second_factor", None) or second_factor
+        if not k0 or not seed:
+            self.set_status(500)
+            return self.render_as_json(
+                {"status": False, "message": "PQ KEL material is unavailable"}
+            )
+        from coincurve import PrivateKey as _CoincurvePrivateKey
+
+        k0_pub = (
+            _CoincurvePrivateKey(k0["private_key"])
+            .public_key.format(compressed=True)
+            .hex()
+        )
+        latest = await KeyEventLog.get_latest(k0_pub, onchain_only=False)
+        if latest is None or getattr(latest, "version", None) != 8:
+            self.set_status(409)
+            return self.render_as_json(
+                {
+                    "status": False,
+                    "message": "node KEL is not upgraded to v8 yet",
+                }
+            )
+        if latest.prerotated_key_hash != pq_address:
+            self.set_status(400)
+            return self.render_as_json(
+                {
+                    "status": False,
+                    "message": "pq_public_key is not the pre-committed next signer",
+                }
+            )
+        counter = getattr(latest, "counter", None)
+        if counter is None:
+            self.set_status(500)
+            return self.render_as_json(
+                {"status": False, "message": "KEL tip has no counter"}
+            )
+        start_index = int(counter) - 1
+        if pq_kel_key(seed, sf, start_index)[2] != pq_address:
+            self.set_status(400)
+            return self.render_as_json(
+                {"status": False, "message": "second factor is incorrect"}
+            )
+        p1, p2, p3 = [pq_kel_key(seed, sf, start_index + offset) for offset in range(3)]
+        txn = await build_pq_multi_rotation_txn(
+            tip=latest,
+            seed_material=seed,
+            second_factor=sf,
+            outputs=[{"to": p2[2], "value": 0.0}],
+            inputs=[],
+            rotations=2,
+            start_index=start_index,
+        )
+        await self.config.mongo.async_db.miner_transactions.replace_one(
+            {"id": txn.transaction_signature}, txn.to_dict(), upsert=True
+        )
+        if "node" in self.config.modes:
+            payload = {"transaction": txn.to_dict()}
+            try:
+                async for peer_stream in self.config.peer.get_sync_peers():
+                    await self.config.nodeShared.write_params(
+                        peer_stream, "newtxn", payload
+                    )
+            except Exception as exc:
+                self.config.app_log.warning(
+                    "DerivedChildKeyHandler PQ broadcast error: %s", exc
+                )
+        return self.render_as_json(
+            {
+                "status": True,
+                "pq": True,
+                "address": pq_address,
+                "public_key": pq_public_key,
+                "prerotated_public_key": p2[1].hex(),
+                "prerotated_address": p2[2],
+                "prerotated_private_key": p2[0].private_bytes_raw().hex(),
+                "prerotated_chain_code": "",
+                "twice_prerotated_public_key": p3[1].hex(),
+                "twice_prerotated_address": p3[2],
+                "prev_pq_public_key": p1[1].hex(),
+                "prev_pq_address": p1[2],
+                "prev_pq_private_key": p1[0].private_bytes_raw().hex(),
+                "pq_index": start_index + 2,
+                "stored_at": time.time(),
+                "transaction_id": txn.transaction_signature,
+            }
+        )
+
     async def post(self):
         from yadacoin.core.keyeventlog import KeyEventLog
         from yadacoin.core.transaction import Transaction
@@ -224,6 +348,10 @@ class DerivedChildKeyHandler(BaseHandler):
             return self.render_as_json(
                 {"status": False, "message": "invalid json body"}
             )
+
+        pq_public_key = str(body.get("pq_public_key", "") or "").strip()
+        if pq_public_key:
+            return await self._post_pq_derived_child(body, pq_public_key)
 
         public_key = body.get("public_key", "").strip()
         second_factor = body.get("second_factor", "")
@@ -563,13 +691,13 @@ class DerivedChildKeyHandler(BaseHandler):
                     "public_key": public_key,
                     "prerotated_public_key": p2[1].hex(),
                     "prerotated_address": p2[2],
-                    "prerotated_private_key": p2[0].hex(),
+                    "prerotated_private_key": p2[0].private_bytes_raw().hex(),
                     "prerotated_chain_code": "",
                     "twice_prerotated_public_key": p3[1].hex(),
                     "twice_prerotated_address": p3[2],
                     "prev_pq_public_key": p1[1].hex(),
                     "prev_pq_address": p1[2],
-                    "prev_pq_private_key": p1[0].hex(),
+                    "prev_pq_private_key": p1[0].private_bytes_raw().hex(),
                     "pq_index": rotation_index + 2,
                     "stored_at": time.time(),
                     "transaction_id": built["transition"].transaction_signature,
