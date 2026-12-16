@@ -269,11 +269,16 @@ class DerivedChildKeyHandler(BaseHandler):
                     "message": "node KEL is not upgraded to v8 yet",
                 }
             )
-        expected_commitment = (
-            latest.twice_prerotated_key_hash
-            if getattr(latest, "rotations", None)
-            else latest.prerotated_key_hash
-        )
+        tip = latest
+        if getattr(latest, "rotations", None):
+            halves = latest.expand_multi_rotation_events()
+            if not halves:
+                self.set_status(500)
+                return self.render_as_json(
+                    {"status": False, "message": "cannot expand fused KEL tip"}
+                )
+            tip = halves[-1]
+        expected_commitment = tip.prerotated_key_hash
         if expected_commitment != pq_address:
             self.set_status(400)
             return self.render_as_json(
@@ -298,7 +303,7 @@ class DerivedChildKeyHandler(BaseHandler):
             )
         p1, p2, p3 = [pq_kel_key(seed, sf, start_index + offset) for offset in range(3)]
         txn = await build_pq_multi_rotation_txn(
-            tip=latest,
+            tip=tip,
             seed_material=seed,
             second_factor=sf,
             outputs=[{"to": p2[2], "value": 0.0}],
