@@ -269,7 +269,12 @@ class DerivedChildKeyHandler(BaseHandler):
                     "message": "node KEL is not upgraded to v8 yet",
                 }
             )
-        if latest.prerotated_key_hash != pq_address:
+        expected_commitment = (
+            latest.twice_prerotated_key_hash
+            if getattr(latest, "rotations", None)
+            else latest.prerotated_key_hash
+        )
+        if expected_commitment != pq_address:
             self.set_status(400)
             return self.render_as_json(
                 {
@@ -283,7 +288,9 @@ class DerivedChildKeyHandler(BaseHandler):
             return self.render_as_json(
                 {"status": False, "message": "KEL tip has no counter"}
             )
-        start_index = int(counter) - 1
+        start_index = (
+            int(counter) if getattr(latest, "rotations", None) else int(counter) - 1
+        )
         if pq_kel_key(seed, sf, start_index)[2] != pq_address:
             self.set_status(400)
             return self.render_as_json(
