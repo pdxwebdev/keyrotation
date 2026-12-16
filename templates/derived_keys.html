@@ -1155,17 +1155,32 @@
             const d = await r.json();
             if (r.ok && d.status) {
               // Restore localStorage key material
-              if (d.prev_private_key) {
+              if (d.pq) {
                 localStorage.setItem(
-                  LS_NEXT_PK,
-                  d.prev_private_key,
+                  "yadacoin_pq_key",
+                  d.prev_pq_private_key,
                 );
-              }
-              if (d.prev_chain_code) {
                 localStorage.setItem(
-                  "yadacoin_derived_cc",
-                  d.prev_chain_code,
+                  "yadacoin_pq_address",
+                  d.prev_pq_address,
                 );
+                localStorage.setItem(
+                  "yadacoin_pq_index",
+                  String(d.pq_index),
+                );
+              } else {
+                if (d.prev_private_key) {
+                  localStorage.setItem(
+                    LS_NEXT_PK,
+                    d.prev_private_key,
+                  );
+                }
+                if (d.prev_chain_code) {
+                  localStorage.setItem(
+                    "yadacoin_derived_cc",
+                    d.prev_chain_code,
+                  );
+                }
               }
               document.getElementById(
                 "initPrivateKey",
@@ -1297,17 +1312,32 @@
                 "initComplexityLabel",
               );
               // Store the signing key in localStorage for the AI agent auth flow
-              if (d.prev_private_key) {
+              if (d.pq) {
                 localStorage.setItem(
-                  LS_NEXT_PK,
-                  d.prev_private_key,
+                  "yadacoin_pq_key",
+                  d.prev_pq_private_key,
                 );
-              }
-              if (d.prev_chain_code) {
                 localStorage.setItem(
-                  "yadacoin_derived_cc",
-                  d.prev_chain_code,
+                  "yadacoin_pq_address",
+                  d.prev_pq_address,
                 );
+                localStorage.setItem(
+                  "yadacoin_pq_index",
+                  String(d.pq_index),
+                );
+              } else {
+                if (d.prev_private_key) {
+                  localStorage.setItem(
+                    LS_NEXT_PK,
+                    d.prev_private_key,
+                  );
+                }
+                if (d.prev_chain_code) {
+                  localStorage.setItem(
+                    "yadacoin_derived_cc",
+                    d.prev_chain_code,
+                  );
+                }
               }
               // Do not auto-hide — user needs to note the transaction_id
               msgEl.className = "msg success";

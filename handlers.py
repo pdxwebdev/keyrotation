@@ -496,6 +496,90 @@ class DerivedChildKeyHandler(BaseHandler):
             else ""
         )
 
+        # ------------------------------------------------------------------ #
+        # 6b. Post-fork: build a fused v8 successor instead of another secp
+        #     pair.  The transition consumes the last secp hop and commits
+        #     PQ(N)..PQ(N+1); the successor is ML-DSA signed by PQ(N) and
+        #     commits PQ(N+1)..PQ(N+2).
+        # ------------------------------------------------------------------ #
+        if self.config.kel_manager._v8_kel_height_active():
+            _counter = getattr(latest, "counter", None)
+            rotation_index = int(_counter) + 1 if _counter is not None else len(kel)
+            _inception_hash = (
+                getattr(latest, "inception_public_key_hash", "")
+                or kel[0].public_key_hash
+            )
+            built = await self.config.kel_manager.build_v8_kel_rotation(
+                secp_private_hex=derived["private_key"].hex(),
+                secp_public_hex=derived_pub_hex,
+                secp_address=address,
+                next_secp_private_hex=child["private_key"].hex(),
+                next_secp_public_hex=child_pub_hex,
+                next_secp_address=child_address,
+                prev_public_key_hash=latest.public_key_hash,
+                inception_public_key_hash=_inception_hash,
+                rotation_index=rotation_index,
+                outputs=[{"to": child_address, "value": 0.0}],
+                relationship=relationship,
+                relationship_hash=relationship_hash,
+            )
+            package = [
+                built["transition"],
+                built["confirming"],
+                built["successor"],
+            ]
+            for item in package:
+                await self.config.mongo.async_db.miner_transactions.replace_one(
+                    {"id": item.transaction_signature},
+                    item.to_dict(),
+                    upsert=True,
+                )
+            if "node" in self.config.modes:
+                payload = {"transactions": [item.to_dict() for item in package]}
+                try:
+                    async for peer_stream in self.config.peer.get_sync_peers():
+                        await self.config.nodeShared.write_params(
+                            peer_stream, "newtxn", payload
+                        )
+                        if peer_stream.peer.protocol_version > 1:
+                            for item in package:
+                                self.config.nodeClient.retry_messages[
+                                    (
+                                        peer_stream.peer.rid,
+                                        "newtxn",
+                                        item.transaction_signature,
+                                    )
+                                ] = payload
+                except Exception as exc:
+                    self.config.app_log.warning(
+                        f"DerivedChildKeyHandler v8 broadcast error: {exc}"
+                    )
+            p0, p1, p2, p3 = built["pq_keys"]
+            return self.render_as_json(
+                {
+                    "status": True,
+                    "pq": True,
+                    "address": address,
+                    "public_key": public_key,
+                    "prerotated_public_key": p2[1].hex(),
+                    "prerotated_address": p2[2],
+                    "prerotated_private_key": p2[0].hex(),
+                    "prerotated_chain_code": "",
+                    "twice_prerotated_public_key": p3[1].hex(),
+                    "twice_prerotated_address": p3[2],
+                    "prev_pq_public_key": p1[1].hex(),
+                    "prev_pq_address": p1[2],
+                    "prev_pq_private_key": p1[0].hex(),
+                    "pq_index": rotation_index + 2,
+                    "stored_at": time.time(),
+                    "transaction_id": built["transition"].transaction_signature,
+                    "confirming_transaction_id": built[
+                        "confirming"
+                    ].transaction_signature,
+                    "v8_transaction_id": built["successor"].transaction_signature,
+                }
+            )
+
         txn = Transaction(
             txn_time=int(time.time()),
             public_key=public_key,
