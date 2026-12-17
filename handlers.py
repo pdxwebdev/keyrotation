@@ -659,14 +659,26 @@ class DerivedChildKeyHandler(BaseHandler):
                 prev_public_key_hash=latest.public_key_hash,
                 inception_public_key_hash=_inception_hash,
                 rotation_index=rotation_index,
-                outputs=[{"to": child_address, "value": 0.0}],
+                outputs=[],
                 relationship=relationship,
                 relationship_hash=relationship_hash,
             )
+            from yadacoin.core import pqcrypto
+
+            successor = built["successor"]
+            successor.outputs = []
+            successor.hash = await successor.generate_hash()
+            successor.transaction_signature = pqcrypto.mldsa_sign(
+                successor.hash.encode("utf-8"), built["pq_keys"][0][0]
+            )
+            if len(successor.rotations) > 1:
+                successor.rotations[1].signature = pqcrypto.mldsa_sign(
+                    successor.hash.encode("utf-8"), built["pq_keys"][1][0]
+                )
             package = [
                 built["transition"],
                 built["confirming"],
-                built["successor"],
+                successor,
             ]
             for item in package:
                 await self.config.mongo.async_db.miner_transactions.replace_one(
@@ -694,29 +706,29 @@ class DerivedChildKeyHandler(BaseHandler):
                     self.config.app_log.warning(
                         f"DerivedChildKeyHandler v8 broadcast error: {exc}"
                     )
-            p0, p1, p2, p3 = built["pq_keys"]
+            p0, p1, p2, _p3 = built["pq_keys"]
             return self.render_as_json(
                 {
                     "status": True,
                     "pq": True,
                     "address": address,
                     "public_key": public_key,
-                    "prerotated_public_key": p2[1].hex(),
-                    "prerotated_address": p2[2],
-                    "prerotated_private_key": p2[0].private_bytes_raw().hex(),
+                    "prerotated_public_key": p1[1].hex(),
+                    "prerotated_address": p1[2],
+                    "prerotated_private_key": p1[0].private_bytes_raw().hex(),
                     "prerotated_chain_code": "",
-                    "twice_prerotated_public_key": p3[1].hex(),
-                    "twice_prerotated_address": p3[2],
-                    "prev_pq_public_key": p1[1].hex(),
-                    "prev_pq_address": p1[2],
-                    "prev_pq_private_key": p1[0].private_bytes_raw().hex(),
+                    "twice_prerotated_public_key": p2[1].hex(),
+                    "twice_prerotated_address": p2[2],
+                    "prev_pq_public_key": p0[1].hex(),
+                    "prev_pq_address": p0[2],
+                    "prev_pq_private_key": p0[0].private_bytes_raw().hex(),
                     "pq_index": rotation_index + 2,
                     "stored_at": time.time(),
                     "transaction_id": built["transition"].transaction_signature,
                     "confirming_transaction_id": built[
                         "confirming"
                     ].transaction_signature,
-                    "v8_transaction_id": built["successor"].transaction_signature,
+                    "v8_transaction_id": successor.transaction_signature,
                 }
             )
 
