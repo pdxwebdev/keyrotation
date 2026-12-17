@@ -306,7 +306,7 @@ class DerivedChildKeyHandler(BaseHandler):
             tip=tip,
             seed_material=seed,
             second_factor=sf,
-            outputs=[{"to": p2[2], "value": 0.0}],
+            outputs=[],
             inputs=[],
             rotations=2,
             start_index=start_index,
