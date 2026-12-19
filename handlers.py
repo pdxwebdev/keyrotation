@@ -71,23 +71,43 @@ class KeyRotationPrevKeyHashHandler(BaseHandler):
             self.set_status(400)
             return self.render_as_json({"error": "address required"})
 
-        projection = {"_id": 0, "public_key_hash": 1, "id": 1}
+        from yadacoin.core.dualrotation import (
+            document_kel_field,
+            mongo_field_clauses,
+        )
+
+        projection = {
+            "_id": 0,
+            "public_key_hash": 1,
+            "rotations": 1,
+            "id": 1,
+        }
 
         # 1. Check mempool first
         mempool_hit = await self.config.mongo.async_db.miner_transactions.find_one(
-            {"prerotated_key_hash": address}, projection
+            {"$or": mongo_field_clauses("", "prerotated_key_hash", address)},
+            projection,
         )
         if mempool_hit:
             return self.render_as_json(
                 {
-                    "prev_public_key_hash": mempool_hit.get("public_key_hash", ""),
+                    "prev_public_key_hash": document_kel_field(
+                        mempool_hit, "public_key_hash"
+                    )
+                    or "",
                     "source": "mempool",
                 }
             )
 
         # 2. Check confirmed blockchain
         chain_hit = await self.config.mongo.async_db.blocks.find_one(
-            {"transactions": {"$elemMatch": {"prerotated_key_hash": address}}},
+            {
+                "transactions": {
+                    "$elemMatch": {
+                        "$or": mongo_field_clauses("", "prerotated_key_hash", address)
+                    }
+                }
+            },
             {"_id": 0, "transactions.$": 1},
         )
         if chain_hit:
@@ -95,7 +115,8 @@ class KeyRotationPrevKeyHashHandler(BaseHandler):
             txn = txns[0] if txns else {}
             return self.render_as_json(
                 {
-                    "prev_public_key_hash": txn.get("public_key_hash", ""),
+                    "prev_public_key_hash": document_kel_field(txn, "public_key_hash")
+                    or "",
                     "source": "blockchain",
                 }
             )
@@ -121,14 +142,19 @@ class KeyRotationSpentHandler(BaseHandler):
             self.set_status(400)
             return self.render_as_json({"error": "address required"})
 
+        from yadacoin.core.dualrotation import (
+            document_kel_field,
+            mongo_field_clauses,
+        )
+
         # 1. Check mempool (miner_transactions)
         mempool_hit = await self.config.mongo.async_db.miner_transactions.find_one(
-            {"public_key_hash": address},
+            {"$or": mongo_field_clauses("", "public_key_hash", address)},
             {
                 "_id": 0,
                 "id": 1,
-                "prerotated_key_hash": 1,
-                "twice_prerotated_key_hash": 1,
+                "public_key_hash": 1,
+                "rotations": 1,
             },
         )
         if mempool_hit:
@@ -137,16 +163,26 @@ class KeyRotationSpentHandler(BaseHandler):
                     "spent": True,
                     "source": "mempool",
                     "txid": mempool_hit.get("id", ""),
-                    "prerotated_key_hash": mempool_hit.get("prerotated_key_hash", ""),
-                    "twice_prerotated_key_hash": mempool_hit.get(
-                        "twice_prerotated_key_hash", ""
-                    ),
+                    "prerotated_key_hash": document_kel_field(
+                        mempool_hit, "prerotated_key_hash"
+                    )
+                    or "",
+                    "twice_prerotated_key_hash": document_kel_field(
+                        mempool_hit, "twice_prerotated_key_hash"
+                    )
+                    or "",
                 }
             )
 
         # 2. Check confirmed blockchain (blocks → transactions array)
         chain_hit = await self.config.mongo.async_db.blocks.find_one(
-            {"transactions": {"$elemMatch": {"public_key_hash": address}}},
+            {
+                "transactions": {
+                    "$elemMatch": {
+                        "$or": mongo_field_clauses("", "public_key_hash", address)
+                    }
+                }
+            },
             {"_id": 0, "transactions.$": 1},
         )
         if chain_hit:
@@ -157,10 +193,14 @@ class KeyRotationSpentHandler(BaseHandler):
                     "spent": True,
                     "source": "blockchain",
                     "txid": txn.get("id", ""),
-                    "prerotated_key_hash": txn.get("prerotated_key_hash", ""),
-                    "twice_prerotated_key_hash": txn.get(
-                        "twice_prerotated_key_hash", ""
-                    ),
+                    "prerotated_key_hash": document_kel_field(
+                        txn, "prerotated_key_hash"
+                    )
+                    or "",
+                    "twice_prerotated_key_hash": document_kel_field(
+                        txn, "twice_prerotated_key_hash"
+                    )
+                    or "",
                 }
             )
 
@@ -1733,6 +1773,11 @@ class DerivedKeyHistoryHandler(BaseHandler):
             page, page_size = 1, 20
 
         # Fetch all confirmed KEL entries for this address (mempool + chain)
+        from yadacoin.core.dualrotation import (
+            document_kel_field,
+            mongo_field_clauses,
+        )
+
         projection = {
             "_id": 0,
             "public_key": 1,
@@ -1740,11 +1785,22 @@ class DerivedKeyHistoryHandler(BaseHandler):
             "prerotated_key_hash": 1,
             "twice_prerotated_key_hash": 1,
             "prev_public_key_hash": 1,
+            "rotations": 1,
             "time": 1,
             "id": 1,
         }
 
-        query = {"public_key_hash": address}
+        query = {"$or": mongo_field_clauses("", "public_key_hash", address)}
+
+        def _flatten(doc):
+            for field in (
+                "public_key_hash",
+                "prerotated_key_hash",
+                "twice_prerotated_key_hash",
+                "prev_public_key_hash",
+            ):
+                doc[field] = document_kel_field(doc, field) or ""
+            return doc
 
         # mempool
         mempool_cursor = self.config.mongo.async_db.miner_transactions.find(
@@ -1753,13 +1809,14 @@ class DerivedKeyHistoryHandler(BaseHandler):
         mempool_entries = []
         async for doc in mempool_cursor:
             doc["source"] = "mempool"
-            mempool_entries.append(doc)
+            mempool_entries.append(_flatten(doc))
 
         # confirmed blocks
+        address_or = mongo_field_clauses("transactions", "public_key_hash", address)
         pipeline = [
-            {"$match": {"transactions.public_key_hash": address}},
+            {"$match": {"$or": address_or}},
             {"$unwind": "$transactions"},
-            {"$match": {"transactions.public_key_hash": address}},
+            {"$match": {"$or": address_or}},
             {"$replaceRoot": {"newRoot": "$transactions"}},
             {"$project": projection},
             {"$sort": {"time": -1}},
@@ -1767,7 +1824,7 @@ class DerivedKeyHistoryHandler(BaseHandler):
         chain_entries = []
         async for doc in self.config.mongo.async_db.blocks.aggregate(pipeline):
             doc["source"] = "blockchain"
-            chain_entries.append(doc)
+            chain_entries.append(_flatten(doc))
 
         all_entries = KeyEventLog.collapse_duplicate_inceptions(
             mempool_entries + chain_entries
